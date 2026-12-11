@@ -1,4 +1,11 @@
-use std::{future::Future, path::PathBuf, sync::Arc};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use nsh_media_viewer::{
     ErrorKind, FakeBackend, MediaViewer, ShowParams, ViewerError, ViewerResult, ViewerStatus,
@@ -39,13 +46,16 @@ const ALL_KINDS: [(ErrorKind, &str); 8] = [
     (ErrorKind::Failed, "ERR_MEDIA_VIEWER_FAILED"),
 ];
 
+static NEXT_PDF: AtomicUsize = AtomicUsize::new(0);
+
 struct Pdf(PathBuf);
 
 impl Pdf {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "nsh-media-viewer-errors-{}.pdf",
-            std::process::id()
+            "nsh-media-viewer-errors-{}-{}.pdf",
+            std::process::id(),
+            NEXT_PDF.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::write(&path, b"sample").unwrap();
         Self(path)

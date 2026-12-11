@@ -371,6 +371,7 @@ fn a_dropped_show_frees_the_slot() {
         let first = start(&viewer, &fake, params(vec![a])).await;
         first.abort();
         let _ = first.await;
+        assert!(fake.deliver_show(closed()));
 
         let next = answered(&viewer, &fake, params(vec![b]), closed()).await;
         assert_eq!(next.unwrap().status, ViewerStatus::Closed);
