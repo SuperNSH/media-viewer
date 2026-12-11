@@ -1,0 +1,11 @@
+{
+  "name": "nsh-media-viewer tsx",
+  "id": "dev.supernsh.media-viewer.tsx",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {},
+  "dependencies": {
+    "nsh-media-viewer": { "path": "../.." }
+  }
+}

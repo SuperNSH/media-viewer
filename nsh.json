@@ -1,0 +1,8 @@
+{
+  "nsh": ">=0.9.0",
+  "exports": {
+    "nsh-media-viewer": "tsx/index.ts",
+    "nsh-media-viewer/rust": "tsx/rust.ts",
+    "nsh-media-viewer/memory": "tsx/memory.ts"
+  }
+}

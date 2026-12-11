@@ -1,0 +1,43 @@
+[package]
+name = "nsh-media-viewer"
+description = "Shows the local photos, videos, audio, PDFs and documents of a Native Shell app in the system's viewer."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/SuperNSH/media-viewer"
+authors = ["hmziqrs"]
+readme = "README.md"
+keywords = ["nshm", "nsh", "media", "viewer", "preview"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**"]
+
+[workspace]
+exclude = ["examples"]
+resolver = "3"
+
+[lib]
+name = "nsh_media_viewer"
+path = "src/lib.rs"
+
+[dependencies]
+nsh-core = "0.9.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6.2"
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSEnumerator", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSResponder", "NSWindow"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["UIApplication", "UIResponder", "UIScene", "UIView", "UIViewController", "UIWindow", "UIWindowScene", "block2", "objc2-core-foundation"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+ndk-context = "0.1.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+nsh-engine = { version = "0.9.0", default-features = false }
+nsh-testing = { version = "0.9.0", default-features = false }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "test-util"] }
