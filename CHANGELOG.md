@@ -1,5 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.0] - 2026-12-18
 
 - Initial version: shows local media and documents in the system viewer, from Rust and TSX.
+- Require NSH 0.10.0.
