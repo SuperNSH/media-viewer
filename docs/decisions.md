@@ -4,7 +4,7 @@ Each entry says what was chosen and why. `docs/goals.md` lists the behaviors and
 
 ## Decided
 
-1. **NSH 0.10.0.** The crate pins `nsh-core = "0.10.0"`, and CI installs the v0.10.0 CLI. Staying on one release means CI and every developer run the same version.
+1. **NSH 0.10.1.** The crate pins `nsh-core = "0.10.1"`, and CI installs the v0.10.1 CLI. Staying on one release means CI and every developer run the same version.
 
 2. **The system viewer does the rendering.** The crate hands files to each platform's own viewer (QuickLook on Apple, ACTION_VIEW, ShellExecuteW, xdg-open). It decodes nothing, so it adds no parser to an app.
 
@@ -31,5 +31,5 @@ Each entry says what was chosen and why. `docs/goals.md` lists the behaviors and
 
 | Reference | Version |
 |---|---|
-| `nsh-core` | 0.10.0 |
-| `nsh` CLI | v0.10.0 |
+| `nsh-core` | 0.10.1 |
+| `nsh` CLI | v0.10.1 |
