@@ -1,5 +1,5 @@
 {
-  "nsh": ">=0.10.1",
+  "nsh": ">=0.11.0",
   "exports": {
     "nsh-media-viewer": "tsx/index.ts",
     "nsh-media-viewer/rust": "tsx/rust.ts",
