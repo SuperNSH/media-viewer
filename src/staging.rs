@@ -44,14 +44,19 @@ pub(crate) fn fresh_dir(root: &Path) -> io::Result<PathBuf> {
         "{PREFIX}{nanos:x}-{:x}-{count:x}",
         std::process::id()
     ));
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
+    private_dir(&dir)?;
     Ok(dir)
+}
+
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir(dir)
 }
 
 fn sweep(root: &Path) {
@@ -135,7 +140,7 @@ pub(crate) fn show_data(
 
 #[cfg(test)]
 mod tests {
-    use super::{DataFile, KEEP, fresh_dir, write_files};
+    use super::{DataFile, write_files};
 
     fn root(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("staging-{name}-{}", std::process::id()));
@@ -164,6 +169,8 @@ mod tests {
     #[test]
     fn a_folder_is_private_and_an_old_one_is_removed() {
         use std::os::unix::fs::PermissionsExt as _;
+
+        use super::{KEEP, fresh_dir};
 
         let root = root("sweep");
         let old = fresh_dir(&root).unwrap();
