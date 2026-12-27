@@ -15,6 +15,7 @@ const status = signal("preparing");
 const seen = signal("nothing");
 
 async function prepare(): Promise<void> {
+  if (platform.os === "macos") await Probe.front();
   if (platform.os !== "web") {
     await mkdir(DIR, { recursive: true });
     await writeFile(`${DIR}/notes.txt`, TEXT);

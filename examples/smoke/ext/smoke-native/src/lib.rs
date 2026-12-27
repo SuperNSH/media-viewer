@@ -14,6 +14,10 @@ pub struct Probe;
 
 #[module]
 impl Probe {
+    pub async fn front() {
+        viewer::front().await;
+    }
+
     pub async fn viewer() -> String {
         viewer::shown().await
     }

@@ -21,6 +21,20 @@ async fn on_main<R: Send + 'static>(
     receive.await.ok()
 }
 
+#[cfg(target_os = "macos")]
+pub async fn front() {
+    on_main(|mtm| {
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    })
+    .await;
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn front() {}
+
 #[cfg(target_os = "ios")]
 fn presented(mtm: MainThreadMarker) -> Option<objc2::rc::Retained<objc2_ui_kit::UIViewController>> {
     use objc2_ui_kit::{UIApplication, UIWindowScene};
