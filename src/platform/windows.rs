@@ -47,7 +47,12 @@ impl Drop for Apartment {
 }
 
 fn win32_code(code: HRESULT) -> u32 {
-    code.0.cast_unsigned() & 0xffff
+    let bits = code.0.cast_unsigned();
+    if bits & 0xffff_0000 == 0x8007_0000 {
+        bits & 0xffff
+    } else {
+        bits
+    }
 }
 
 fn shell_error(code: u32) -> ViewerError {
@@ -216,6 +221,8 @@ mod tests {
         let refused = shell_error(win32_code(HRESULT(0x8007_0005_u32.cast_signed())));
         assert_eq!(refused.kind(), ErrorKind::Failed);
         assert_eq!(refused.status(), Some(5));
+        let activation = win32_code(HRESULT(0x8000_4021_u32.cast_signed()));
+        assert_eq!(shell_error(activation).status(), Some(0x8000_4021));
     }
 
     #[test]
