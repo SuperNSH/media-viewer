@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn a_refused_read_has_its_viewer_code() {
         let kind = |error: JsError| {
-            granted(request(&["/a.pdf"]), |_| Err(error.clone()))
+            granted(request(&["${dataDir}/a.pdf"]), |_| Err(error.clone()))
                 .unwrap_err()
                 .kind()
         };
