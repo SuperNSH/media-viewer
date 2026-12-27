@@ -74,7 +74,7 @@ fn shell_path(path: &str) -> Vec<u16> {
         })
         .collect();
     let plain = wide
-        .strip_prefix(&[b'\\', b'\\', b'?', b'\\'].map(u16::from))
+        .strip_prefix(&(*br"\\?\").map(u16::from))
         .filter(|rest| rest.len() < 260 && rest.get(1) == Some(&u16::from(b':')));
     plain.unwrap_or(&wide).iter().copied().chain([0]).collect()
 }

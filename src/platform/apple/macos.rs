@@ -173,11 +173,9 @@ fn watch(mtm: MainThreadMarker) {
         if shown.appeared.get() {
             let app = NSApplication::sharedApplication(mtm);
             let set_aside = app.isHidden() || (hides && !app.isActive());
-            return (!set_aside).then(|| {
-                Ok(ViewerResult {
-                    status: ViewerStatus::Closed,
-                })
-            });
+            return (!set_aside).then_some(Ok(ViewerResult {
+                status: ViewerStatus::Closed,
+            }));
         }
         shown.ticks.set(shown.ticks.get() + 1);
         (shown.ticks.get() > TICKS_TO_APPEAR).then(|| Err(ViewerError::new(ErrorKind::NoWindow)))
