@@ -87,7 +87,8 @@ fn bad_data_is_refused_before_the_backend() {
     let viewer = MediaViewer::with_backend(Arc::new(fake.clone()));
     let long = format!("{}.pdf", "a".repeat(252));
     run(async {
-        let kind = async |params| viewer.show_data(params).await.unwrap_err().kind();
+        let kind =
+            async |params: ShowDataParams| viewer.show_data(params).await.unwrap_err().kind();
         for name in ["", ".", "..", "a/b.pdf", "a\\b.pdf", "a\u{7}.pdf", &long] {
             let got = kind(data(&[name], 0)).await;
             assert_eq!(got, ErrorKind::InvalidArgument, "{name:?}");

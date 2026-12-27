@@ -8,16 +8,18 @@ async fn on_main<R: Send + 'static>(
     use std::sync::{Mutex, PoisonError};
 
     let (send, receive) = tokio::sync::oneshot::channel();
-    let work = Mutex::new(Some((work, send)));
-    let block: block2::RcBlock<dyn Fn()> = block2::RcBlock::new(move || {
-        let taken = work.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some((work, send)) = taken {
-            // SAFETY: the main operation queue runs its blocks on the main thread.
-            let _ = send.send(work(unsafe { MainThreadMarker::new_unchecked() }));
-        }
-    });
-    // SAFETY: the block only touches Send state it owns.
-    unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    {
+        let work = Mutex::new(Some((work, send)));
+        let block: block2::RcBlock<dyn Fn()> = block2::RcBlock::new(move || {
+            let taken = work.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some((work, send)) = taken {
+                // SAFETY: the main operation queue runs its blocks on the main thread.
+                let _ = send.send(work(unsafe { MainThreadMarker::new_unchecked() }));
+            }
+        });
+        // SAFETY: the block only touches Send state it owns.
+        unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
     receive.await.ok()
 }
 
