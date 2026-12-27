@@ -47,9 +47,11 @@ fn closed() -> Result<ViewerResult, ViewerError> {
     })
 }
 
+type Shows = Vec<(ShowParams, Option<ShowDone>)>;
+
 #[derive(Clone, Default)]
 struct PathBackend {
-    shown: Arc<Mutex<Vec<(ShowParams, Option<ShowDone>)>>>,
+    shown: Arc<Mutex<Shows>>,
 }
 
 impl PathBackend {
