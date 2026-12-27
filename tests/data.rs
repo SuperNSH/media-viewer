@@ -156,6 +156,10 @@ fn a_backend_of_paths_is_given_files_with_the_names_and_bytes() {
             .parent()
             .and_then(|parent| parent.parent())
             .unwrap();
-        std::fs::remove_dir_all(folder).unwrap();
+        if cfg!(target_os = "ios") {
+            assert!(!folder.exists());
+        } else {
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     });
 }
