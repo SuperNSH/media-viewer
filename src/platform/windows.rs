@@ -113,9 +113,96 @@ impl Backend for NativeBackend {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        path::Path,
+        process::Command,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
     use windows::core::HRESULT;
 
-    use super::{ErrorKind, shell_error, shell_path, win32_code};
+    use super::{
+        Backend as _, ErrorKind, NativeBackend, ShowParams, ViewerError, ViewerResult,
+        ViewerStatus, shell_error, shell_path, win32_code,
+    };
+
+    const PATIENCE: Duration = Duration::from_secs(40);
+
+    fn reg(args: &[&str]) {
+        let status = Command::new("reg").args(args).status().unwrap();
+        assert!(status.success() || args[0] == "delete", "reg {args:?}");
+    }
+
+    fn start(file: &Path) -> Result<ViewerResult, ViewerError> {
+        let (send, receive) = mpsc::channel();
+        let params = ShowParams {
+            files: vec![file.to_str().unwrap().replace('\\', "/")],
+            index: 0,
+        };
+        NativeBackend
+            .start_show(
+                &params,
+                Box::new(move |answer| {
+                    let _ = send.send(answer);
+                }),
+            )
+            .unwrap();
+        receive.recv_timeout(PATIENCE).expect("the shell answers")
+    }
+
+    #[test]
+    fn the_shell_opens_a_file_with_its_handler_and_reports_a_missing_one() {
+        let id = std::process::id();
+        let progid = format!("NshMediaViewerTest{id}");
+        let program = format!(r"HKCU\Software\Classes\{progid}");
+        let extension = format!(r"HKCU\Software\Classes\.nshmv{id}");
+        let dir = std::env::temp_dir().join(format!("nsh media viewer {id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("opened.txt");
+        let handler = dir.join("handler.cmd");
+        std::fs::write(&handler, format!("@echo %~1> \"{}\"\r\n", marker.display())).unwrap();
+        let command = format!("\"{}\" \"%1\"", handler.display());
+        reg(&[
+            "add",
+            &format!(r"{program}\shell\open\command"),
+            "/ve",
+            "/d",
+            &command,
+            "/f",
+        ]);
+        reg(&["add", &extension, "/ve", "/d", &progid, "/f"]);
+
+        let handled = dir.join(format!("notes file.nshmv{id}"));
+        std::fs::write(&handled, "text").unwrap();
+        let answer = start(&handled);
+        let asked = Instant::now();
+        let mut opened = String::new();
+        while opened.trim().is_empty() && asked.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_millis(100));
+            opened = std::fs::read_to_string(&marker).unwrap_or_default();
+        }
+
+        let unhandled = dir.join(format!("notes file.nshmvnone{id}"));
+        std::fs::write(&unhandled, "text").unwrap();
+        let refused = start(&unhandled);
+
+        reg(&["delete", &extension, "/f"]);
+        reg(&["delete", &program, "/f"]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let given = opened.trim();
+        assert_eq!(answer.map(|result| result.status), Ok(ViewerStatus::Opened));
+        assert!(!given.contains('/'), "the handler got {given}");
+        assert!(
+            given.ends_with(&format!(r"\notes file.nshmv{id}")),
+            "the handler got {given}"
+        );
+        assert_eq!(
+            refused,
+            Err(ViewerError::new(ErrorKind::NoApp).with_status(1155))
+        );
+    }
 
     fn wide(path: &str) -> Vec<u16> {
         path.encode_utf16().chain([0]).collect()
