@@ -15,6 +15,21 @@ pub(crate) struct NativeBackend;
 
 const LAUNCH_LIMIT: Duration = Duration::from_secs(30);
 const UNKNOWN_TYPE: &str = "application/octet-stream";
+const FLATPAK_INFO: &str = "/.flatpak-info";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    DefaultApp,
+    Portal,
+}
+
+fn route(flatpak_info: &Path) -> Route {
+    if flatpak_info.exists() {
+        Route::Portal
+    } else {
+        Route::DefaultApp
+    }
+}
 
 fn has_desktop() -> bool {
     ["DISPLAY", "WAYLAND_DISPLAY"]
@@ -56,13 +71,27 @@ fn files_for(app: &gio::AppInfo, files: &[String], index: usize) -> Vec<gio::Fil
         .collect()
 }
 
-fn open(files: &[String], index: usize) -> Result<ViewerResult, ViewerError> {
+fn launch(files: &[String], index: usize) -> Result<(), ViewerError> {
     let app = app_for(&files[index]).ok_or_else(|| ViewerError::new(ErrorKind::NoApp))?;
     app.launch(
         &files_for(&app, files, index),
         None::<&gio::AppLaunchContext>,
     )
-    .map_err(|_| ViewerError::new(ErrorKind::Failed))?;
+    .map_err(|_| ViewerError::new(ErrorKind::Failed))
+}
+
+fn launch_through_portal(file: &str) -> Result<(), ViewerError> {
+    let uri = gio::File::for_path(file).uri();
+    // why: a Flatpak cannot see the desktop's apps, and GIO falls back to the desktop portal in this call.
+    gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
+        .map_err(|_| ViewerError::new(ErrorKind::Failed))
+}
+
+fn open(files: &[String], index: usize) -> Result<ViewerResult, ViewerError> {
+    match route(Path::new(FLATPAK_INFO)) {
+        Route::DefaultApp => launch(files, index)?,
+        Route::Portal => launch_through_portal(&files[index])?,
+    }
     Ok(ViewerResult {
         status: ViewerStatus::Opened,
     })
@@ -84,7 +113,17 @@ impl Backend for NativeBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::takes_many;
+    use super::{Route, route, takes_many};
+
+    #[test]
+    fn only_a_flatpak_goes_through_the_portal() {
+        let marker = std::env::temp_dir().join(format!("flatpak-info-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(route(&marker), Route::DefaultApp);
+        std::fs::write(&marker, "[Application]\n").unwrap();
+        assert_eq!(route(&marker), Route::Portal);
+        std::fs::remove_file(marker).unwrap();
+    }
 
     #[test]
     fn only_list_field_codes_take_many_files() {
