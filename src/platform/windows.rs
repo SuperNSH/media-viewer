@@ -1,15 +1,22 @@
-use std::{future::ready, thread};
+use std::{os::windows::ffi::OsStrExt as _, path::Path, time::Duration};
 
 use windows::{
     Win32::{
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_ASSOCIATION, ERROR_PATH_NOT_FOUND},
+        System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        },
+        UI::{
+            Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{HRESULT, PCWSTR, w},
 };
 
 use crate::{
     backend::{Backend, BackendFuture, ShowDone},
+    deadline::answer_within,
     error::{ErrorKind, ViewerError},
     options::ShowParams,
     viewer::{ViewerResult, ViewerStatus},
@@ -17,98 +24,117 @@ use crate::{
 
 pub(crate) struct NativeBackend;
 
-const SE_ERR_FNF: isize = 2;
-const SE_ERR_PNF: isize = 3;
-const SE_ERR_NOASSOC: isize = 31;
+const OPEN_LIMIT: Duration = Duration::from_secs(30);
 
 struct Apartment(bool);
 
 impl Apartment {
     fn enter() -> Self {
-        // SAFETY: plain call with no pointers; S_OK and S_FALSE owe a matching CoUninitialize.
-        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+        // SAFETY: initializes COM on the calling thread, which only this function's call uses.
+        let entered =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self(entered.is_ok())
     }
 }
 
 impl Drop for Apartment {
     fn drop(&mut self) {
         if self.0 {
-            // SAFETY: paired with the CoInitializeEx that succeeded on this thread.
+            // SAFETY: balances the successful initialization on this same thread.
             unsafe { CoUninitialize() };
         }
     }
 }
 
-fn outcome(code: isize) -> Result<(), ViewerError> {
-    if code > 32 {
-        return Ok(());
-    }
-    let kind = match code {
-        SE_ERR_NOASSOC => ErrorKind::NoApp,
-        SE_ERR_FNF | SE_ERR_PNF => ErrorKind::FileNotFound,
-        _ => ErrorKind::Failed,
+fn win32_code(code: HRESULT) -> u32 {
+    code.0.cast_unsigned() & 0xffff
+}
+
+fn shell_error(code: u32) -> ViewerError {
+    let kind = if code == ERROR_FILE_NOT_FOUND.0 || code == ERROR_PATH_NOT_FOUND.0 {
+        ErrorKind::FileNotFound
+    } else if code == ERROR_NO_ASSOCIATION.0 {
+        ErrorKind::NoApp
+    } else {
+        ErrorKind::Failed
     };
-    Err(ViewerError::new(kind).with_status(code as i64))
+    ViewerError::new(kind).with_status(i64::from(code))
+}
+
+fn shell_path(path: &str) -> Vec<u16> {
+    let wide: Vec<u16> = Path::new(path)
+        .as_os_str()
+        .encode_wide()
+        .map(|unit| {
+            if unit == u16::from(b'/') {
+                u16::from(b'\\')
+            } else {
+                unit
+            }
+        })
+        .collect();
+    let plain = wide
+        .strip_prefix(&[b'\\', b'\\', b'?', b'\\'].map(u16::from))
+        .filter(|rest| rest.len() < 260 && rest.get(1) == Some(&u16::from(b':')));
+    plain.unwrap_or(&wide).iter().copied().chain([0]).collect()
 }
 
 fn open(path: &str) -> Result<ViewerResult, ViewerError> {
     let _apartment = Apartment::enter();
-    let file = HSTRING::from(path);
-    // SAFETY: a plain call with no owner window, and NUL-terminated strings that outlive the call.
-    let instance = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &file,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
+    let file = shell_path(path);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // why: the thread ends after this call, so the shell must finish its DDE and COM work before returning.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    outcome(instance.0 as isize).map(|()| ViewerResult {
+    // SAFETY: the structure and the NUL-terminated strings it points to outlive the call.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|error| shell_error(win32_code(error.code())))?;
+    Ok(ViewerResult {
         status: ViewerStatus::Opened,
     })
 }
 
 impl Backend for NativeBackend {
     fn is_available(&self) -> BackendFuture<'_, Result<bool, ViewerError>> {
-        Box::pin(ready(Ok::<bool, ViewerError>(true)))
+        Box::pin(std::future::ready(Ok::<bool, ViewerError>(true)))
     }
 
     fn start_show(&self, params: &ShowParams, done: ShowDone) -> Result<(), ViewerError> {
         let Some(path) = params.files.get(params.index).cloned() else {
             return Err(ViewerError::new(ErrorKind::InvalidArgument));
         };
-        thread::Builder::new()
-            .name("nsh-media-viewer-open".to_owned())
-            .spawn(move || done(open(&path)))
-            .map(|_| ())
-            .map_err(|_| ViewerError::new(ErrorKind::Failed))
+        answer_within(OPEN_LIMIT, done, move || open(&path))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorKind, outcome};
+    use windows::core::HRESULT;
+
+    use super::{ErrorKind, shell_error, shell_path, win32_code};
+
+    fn wide(path: &str) -> Vec<u16> {
+        path.encode_utf16().chain([0]).collect()
+    }
 
     #[test]
     fn shell_codes_map_to_viewer_errors() {
-        assert!(outcome(33).is_ok());
-        assert_eq!(
-            outcome(31).err().map(|error| error.kind()),
-            Some(ErrorKind::NoApp)
-        );
-        assert_eq!(
-            outcome(2).err().map(|error| error.kind()),
-            Some(ErrorKind::FileNotFound)
-        );
-        assert_eq!(
-            outcome(3).err().map(|error| error.kind()),
-            Some(ErrorKind::FileNotFound)
-        );
-        assert_eq!(
-            outcome(0).err().map(|error| error.kind()),
-            Some(ErrorKind::Failed)
-        );
+        assert_eq!(shell_error(2).kind(), ErrorKind::FileNotFound);
+        assert_eq!(shell_error(3).kind(), ErrorKind::FileNotFound);
+        assert_eq!(shell_error(1155).kind(), ErrorKind::NoApp);
+        let refused = shell_error(win32_code(HRESULT(0x8007_0005_u32.cast_signed())));
+        assert_eq!(refused.kind(), ErrorKind::Failed);
+        assert_eq!(refused.status(), Some(5));
+    }
+
+    #[test]
+    fn the_shell_gets_backslashes_and_no_long_path_prefix() {
+        assert_eq!(shell_path("C:/a b/c.md"), wide(r"C:\a b\c.md"));
+        assert_eq!(shell_path(r"\\?\C:\a\c.md"), wide(r"C:\a\c.md"));
+        assert_eq!(shell_path(r"\\?\UNC\host\c.md"), wide(r"\\?\UNC\host\c.md"));
     }
 }
