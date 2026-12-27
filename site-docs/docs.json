@@ -1,0 +1,105 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "media-viewer",
+  "name": "nsh-media-viewer",
+  "shortName": "Media Viewer",
+  "tagline": "Show local photos, videos, audio, PDFs and documents in the system viewer from Native Shell apps.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-media-viewer",
+    "rust": "cargo add nsh-media-viewer"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux"
+  ],
+  "features": [
+    {
+      "title": "System viewers",
+      "body": "Quick Look on iOS and macOS, ACTION_VIEW on Android, ShellExecuteW on Windows, xdg-open on Linux."
+    },
+    {
+      "title": "Extension allow list",
+      "body": "Only listed photo, video, audio and document types are opened. Executables, HTML and SVG are refused."
+    },
+    {
+      "title": "Lists on Apple",
+      "body": "iOS and macOS show the whole list you pass. Other platforms open the file at index."
+    },
+    {
+      "title": "Honest results",
+      "body": "A show reports closed when the user closed the viewer, or opened when the file went to another app."
+    },
+    {
+      "title": "Test backends",
+      "body": "FakeBackend in Rust and memoryBackend() in TSX let a test answer each show."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/screens/open-file.tsx",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/open_file.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/showing-files",
+          "file": "guides/showing-files.md",
+          "title": "Showing Files",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Sample Gallery Screen",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "Rust & TSX API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
