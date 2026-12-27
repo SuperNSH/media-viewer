@@ -1,4 +1,4 @@
-use std::{os::windows::ffi::OsStrExt as _, path::Path, time::Duration};
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt as _, path::Path, time::Duration};
 
 use windows::{
     Win32::{
@@ -7,7 +7,11 @@ use windows::{
             COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
         },
         UI::{
-            Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            Shell::{
+                ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_APPID, ASSOCSTR_COMMAND,
+                ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_DROPTARGET, AssocQueryStringW,
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+            },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
@@ -84,8 +88,46 @@ fn shell_path(path: &str) -> Vec<u16> {
     plain.unwrap_or(&wide).iter().copied().chain([0]).collect()
 }
 
+// why: SEE_MASK_FLAG_NO_UI only hides error dialogs, so for a type with no app the shell can show the "Open with" picker instead of failing.
+fn has_app(extension: &OsStr) -> bool {
+    let association: Vec<u16> = [u16::from(b'.')]
+        .into_iter()
+        .chain(extension.encode_wide())
+        .chain([0])
+        .collect();
+    [
+        ASSOCSTR_COMMAND,
+        ASSOCSTR_DELEGATEEXECUTE,
+        ASSOCSTR_DROPTARGET,
+        ASSOCSTR_APPID,
+    ]
+    .into_iter()
+    .any(|handler| {
+        let mut length = 0;
+        // SAFETY: both strings are NUL-terminated and outlive the call, and with no output buffer only the length is written.
+        unsafe {
+            AssocQueryStringW(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                handler,
+                PCWSTR(association.as_ptr()),
+                w!("open"),
+                None,
+                &mut length,
+            )
+        }
+        .is_ok()
+    })
+}
+
 fn open(path: &str) -> Result<ViewerResult, ViewerError> {
     let _apartment = Apartment::enter();
+    let target = Path::new(path);
+    if let Some(extension) = target.extension()
+        && target.is_file()
+        && !has_app(extension)
+    {
+        return Err(shell_error(ERROR_NO_ASSOCIATION.0));
+    }
     let file = shell_path(path);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -119,6 +161,7 @@ impl Backend for NativeBackend {
 #[cfg(test)]
 mod tests {
     use std::{
+        ffi::OsStr,
         path::Path,
         process::Command,
         sync::mpsc,
@@ -129,7 +172,7 @@ mod tests {
 
     use super::{
         Backend as _, ErrorKind, NativeBackend, ShowParams, ViewerError, ViewerResult,
-        ViewerStatus, shell_error, shell_path, win32_code,
+        ViewerStatus, has_app, shell_error, shell_path, win32_code,
     };
 
     const PATIENCE: Duration = Duration::from_secs(40);
@@ -192,6 +235,20 @@ mod tests {
         std::fs::write(&unhandled, "text").unwrap();
         let refused = start(&unhandled);
 
+        let leftover = format!(r"HKCU\Software\Classes\.nshmvgone{id}");
+        reg(&[
+            "add",
+            &leftover,
+            "/ve",
+            "/d",
+            &format!("NshMediaViewerGone{id}"),
+            "/f",
+        ]);
+        let orphaned = dir.join(format!("notes file.nshmvgone{id}"));
+        std::fs::write(&orphaned, "text").unwrap();
+        let abandoned = start(&orphaned);
+
+        reg(&["delete", &leftover, "/f"]);
         reg(&["delete", &extension, "/f"]);
         reg(&["delete", &program, "/f"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -203,10 +260,15 @@ mod tests {
             given.ends_with(&format!(r"\notes file.nshmv{id}")),
             "the handler got {given}"
         );
-        assert_eq!(
-            refused,
-            Err(ViewerError::new(ErrorKind::NoApp).with_status(1155))
-        );
+        let no_app = Err(ViewerError::new(ErrorKind::NoApp).with_status(1155));
+        assert_eq!(refused, no_app);
+        assert_eq!(abandoned, no_app);
+    }
+
+    #[test]
+    fn a_type_windows_registers_itself_has_an_app() {
+        assert!(has_app(OsStr::new("txt")));
+        assert!(!has_app(OsStr::new("nshmv-never-registered")));
     }
 
     fn wide(path: &str) -> Vec<u16> {
