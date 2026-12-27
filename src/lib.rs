@@ -1,6 +1,15 @@
 mod backend;
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+mod deadline;
 mod error;
 mod fake;
+#[cfg(any(
+    test,
+    target_os = "linux",
+    target_os = "android",
+    target_arch = "wasm32"
+))]
+mod mime;
 mod native;
 mod options;
 mod platform;

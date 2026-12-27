@@ -11,7 +11,7 @@ use crate::{
     options::{MAX_FILES, ShowParams},
 };
 
-const ALLOWED_EXTENSIONS: &[&str] = &[
+pub(crate) const ALLOWED_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "mp4",
     "m4v", "mov", "webm", "mkv", "avi", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "pdf",
     "txt", "md", "csv", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
