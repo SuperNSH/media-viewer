@@ -18,6 +18,8 @@ use crate::{
 
 const PREFIX: &str = "nsh-media-viewer-";
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+// why: Quick Look on macOS offers to open the file in another app, which may still be reading it after the panel closes.
+const REMOVE_ONCE_ANSWERED: bool = cfg!(target_os = "ios");
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -80,9 +82,9 @@ fn sweep(root: &Path) {
     }
 }
 
-fn write_files(root: &Path, files: &[DataFile]) -> io::Result<Vec<String>> {
+fn write_files(root: &Path, files: &[DataFile]) -> io::Result<(PathBuf, Vec<String>)> {
     let dir = fresh_dir(root)?;
-    files
+    let paths = files
         .iter()
         .enumerate()
         .map(|(number, file)| {
@@ -92,7 +94,8 @@ fn write_files(root: &Path, files: &[DataFile]) -> io::Result<Vec<String>> {
             fs::File::create_new(&path)?.write_all(&file.data)?;
             Ok(path.to_string_lossy().into_owned())
         })
-        .collect()
+        .collect::<io::Result<_>>()?;
+    Ok((dir, paths))
 }
 
 type Slot = Arc<Mutex<Option<ShowDone>>>;
@@ -113,7 +116,7 @@ pub(crate) fn show_data(
         .spawn(move || {
             let started = write_files(&root, &params.files)
                 .map_err(io_error)
-                .and_then(|files| {
+                .and_then(|(dir, files)| {
                     let waiting = Arc::clone(&slot);
                     let params = ShowParams {
                         files,
@@ -123,6 +126,9 @@ pub(crate) fn show_data(
                         &params,
                         Box::new(move |answer| {
                             if let Some(done) = take(&waiting) {
+                                if REMOVE_ONCE_ANSWERED {
+                                    let _ = fs::remove_dir_all(&dir);
+                                }
                                 done(answer);
                             }
                         }),
@@ -140,7 +146,56 @@ pub(crate) fn show_data(
 
 #[cfg(test)]
 mod tests {
-    use super::{DataFile, write_files};
+    use std::{future::ready, path::Path, sync::Arc, sync::mpsc, time::Duration};
+
+    use super::{DataFile, show_data, write_files};
+    use crate::{
+        backend::{Backend, BackendFuture, ShowDone},
+        error::ViewerError,
+        options::{ShowDataParams, ShowParams},
+        viewer::{ViewerResult, ViewerStatus},
+    };
+
+    struct ClosesAtOnce;
+
+    impl Backend for ClosesAtOnce {
+        fn is_available(&self) -> BackendFuture<'_, Result<bool, ViewerError>> {
+            Box::pin(ready(Ok(true)))
+        }
+
+        fn start_show(&self, params: &ShowParams, done: ShowDone) -> Result<(), ViewerError> {
+            assert!(params.files.iter().all(|file| Path::new(file).is_file()));
+            done(Ok(ViewerResult {
+                status: ViewerStatus::Closed,
+            }));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_ios_removes_shown_files_once_the_viewer_closes() {
+        let root = root("closed");
+        let params = ShowDataParams {
+            files: vec![DataFile {
+                name: "a.txt".to_owned(),
+                data: b"one".to_vec(),
+            }],
+            index: 0,
+        };
+        let (sender, answered) = mpsc::channel();
+        show_data(
+            Arc::new(ClosesAtOnce),
+            root.clone(),
+            params,
+            Box::new(move |answer| sender.send(answer).unwrap()),
+        )
+        .unwrap();
+        let answer = answered.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(answer.unwrap().status, ViewerStatus::Closed);
+        let kept = std::fs::read_dir(&root).unwrap().count();
+        assert_eq!(kept, usize::from(!cfg!(target_os = "ios")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn root(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("staging-{name}-{}", std::process::id()));
@@ -156,7 +211,7 @@ mod tests {
             name: "a.txt".to_owned(),
             data: data.to_vec(),
         };
-        let paths = write_files(&root, &[file(b"one"), file(b"two")]).unwrap();
+        let (_, paths) = write_files(&root, &[file(b"one"), file(b"two")]).unwrap();
         assert_ne!(paths[0], paths[1]);
         for (path, data) in paths.iter().zip([b"one", b"two"]) {
             assert!(path.ends_with("a.txt"), "{path}");
