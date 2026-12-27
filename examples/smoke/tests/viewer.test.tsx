@@ -40,6 +40,7 @@ test(
       if (text("seen") !== "two.png (2 of 2) img") wrong.push(`data: saw ${text("seen")}`);
       await check("keys", "closed");
       if (text("seen") !== "two.png (2 of 2) img then one.png (1 of 2) img") wrong.push(`keys: saw ${text("seen")}`);
+      await check("twice", "ERR_MEDIA_VIEWER_IN_PROGRESS then closed");
     }
     await check("rust", web ? UNAVAILABLE : shown);
     expect(wrong).toEqual([]);

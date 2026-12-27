@@ -370,6 +370,9 @@ impl Backend for NativeBackend {
 
     fn start_show_data(&self, params: &ShowDataParams, done: ShowDone) -> Result<(), ViewerError> {
         let page = page().ok_or_else(|| ViewerError::new(ErrorKind::NoWindow))?;
+        if SHOWN.with_borrow(Option::is_some) {
+            return Err(ViewerError::new(ErrorKind::InProgress));
+        }
         let first = params
             .files
             .get(params.index)

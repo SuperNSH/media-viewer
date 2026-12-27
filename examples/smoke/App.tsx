@@ -88,6 +88,14 @@ function data(): Promise<string> {
   );
 }
 
+function twice(): Promise<string> {
+  const first = data();
+  return new MediaViewer()
+    .showData({ files: [{ name: "one.png", data: ONE }] })
+    .then((answer) => answer.status, codeOf)
+    .then(async (second) => `${second} then ${await first}`);
+}
+
 const SCENARIOS: [string, () => void][] = [
   ["available", () => run("available", () => viewer.isAvailable().then(String))],
   ["missing", () => run("missing", files(["missing.txt"]))],
@@ -98,6 +106,7 @@ const SCENARIOS: [string, () => void][] = [
   ["video", () => run("video", files(["clip.mkv"]))],
   ["data", () => run("data", data)],
   ["keys", () => run("keys", data, "keys")],
+  ["twice", () => run("twice", twice)],
   ["rust", () => run("rust", () => Probe.rustShow(platform.os === "web" ? "/smoke/notes.txt" : `${DIR}/notes.txt`))],
 ];
 
