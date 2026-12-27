@@ -1,0 +1,12 @@
+{
+  "name": "Media viewer smoke",
+  "id": "dev.supernsh.media-viewer.smoke",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": { "fs": { "read": ["${dataDir}"], "write": ["${dataDir}"] } },
+  "dependencies": {
+    "nsh-media-viewer": { "path": "../.." },
+    "smoke-native": { "path": "ext/smoke-native" }
+  }
+}

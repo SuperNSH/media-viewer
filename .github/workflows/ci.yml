@@ -41,6 +41,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - working-directory: examples/rust-app
         run: cargo fmt --check
+      - working-directory: examples/smoke/ext/smoke-native
+        run: cargo fmt --check
 
   rust:
     name: rust (${{ matrix.os }})
@@ -178,6 +180,167 @@ jobs:
       - name: Check the demo
         working-directory: examples/demo
         run: nsh check
+      - name: Check the smoke app
+        working-directory: examples/smoke
+        run: nsh check
+
+  android:
+    name: android emulator (api ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 35]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - name: Install NSH
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: android-emulator-${{ matrix.api }}
+          cache-key-prefix: kache-android-emulator-${{ matrix.api }}
+          max-size: 2GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: default
+          arch: x86_64
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: scripts/ci/android-test.sh
+
+  apple:
+    name: macOS and iOS simulator
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+      - name: Install NSH
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: apple-devices
+          cache-key-prefix: kache-apple-devices
+          max-size: 3GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Boot an iOS simulator
+        run: scripts/ci/ios-simulator.sh
+      - name: Test the crate on the iOS simulator
+        env:
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
+        run: cargo test -p nsh-media-viewer --target aarch64-apple-ios-sim --no-fail-fast
+      - name: Smoke app on macOS
+        if: ${{ !cancelled() }}
+        working-directory: examples/smoke
+        run: nsh test --target macos
+      - name: Smoke app on the iOS simulator
+        if: ${{ !cancelled() }}
+        working-directory: examples/smoke
+        run: nsh test --target ios
+
+  smoke:
+    name: smoke app (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux }
+          - { os: windows-latest, target: windows }
+          - { os: ubuntu-latest, target: web }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target == 'web' && 'wasm32-unknown-unknown' || '' }}
+      - name: Install the wasm-bindgen CLI that NSH's web runtime needs
+        if: matrix.target == 'web'
+        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES xvfb
+      - name: Install NSH
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install NSH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: smoke-${{ matrix.target }}
+          cache-key-prefix: kache-smoke-${{ matrix.target }}
+          max-size: 2GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Give the desktop apps for the smoke files
+        if: matrix.target == 'linux'
+        run: scripts/ci/linux-handlers.sh
+      - name: Give the shell apps for the smoke files
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          reg add HKCU\Software\Classes\NshSmoke\shell\open\command /ve /d "C:\Windows\System32\cmd.exe /c exit" /f
+          reg add HKCU\Software\Classes\.txt /ve /d NshSmoke /f
+          reg add HKCU\Software\Classes\.png /ve /d NshSmoke /f
+      - name: Run the smoke app
+        if: matrix.target == 'linux'
+        working-directory: examples/smoke
+        run: dbus-run-session -- xvfb-run -a nsh test --target linux
+      - name: Run the smoke app
+        if: matrix.target != 'linux'
+        working-directory: examples/smoke
+        run: nsh test --target ${{ matrix.target }}
 
   demo:
     name: demo (${{ matrix.name }})
