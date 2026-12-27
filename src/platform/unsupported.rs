@@ -1,4 +1,4 @@
-use std::future::ready;
+use std::{future::ready, path::PathBuf};
 
 use crate::{
     backend::{Backend, BackendFuture, ShowDone},
@@ -15,6 +15,10 @@ impl Backend for NativeBackend {
 
     fn start_show(&self, _params: &ShowParams, _done: ShowDone) -> Result<(), ViewerError> {
         Err(ViewerError::new(ErrorKind::NotAvailable))
+    }
+
+    fn staging_root(&self) -> Result<Option<PathBuf>, ViewerError> {
+        Ok(None)
     }
 }
 

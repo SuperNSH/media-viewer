@@ -5,6 +5,16 @@ export interface ShowParams {
   index?: number;
 }
 
+export interface DataFile {
+  name: string;
+  data: Uint8Array;
+}
+
+export interface ShowDataParams {
+  files: DataFile[];
+  index?: number;
+}
+
 export type ViewerStatus = "closed" | "opened";
 
 export interface ViewerResult {

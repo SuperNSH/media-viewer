@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use crate::{
     backend::{Backend, ShowDone},
     error::{ErrorKind, ViewerError},
-    options::{MAX_FILES, ShowParams},
+    options::{MAX_FILES, ShowDataParams, ShowParams},
 };
 
 pub(crate) const ALLOWED_EXTENSIONS: &[&str] = &[
@@ -89,6 +89,25 @@ impl MediaViewer {
 
     pub async fn show(&self, params: ShowParams) -> Result<ViewerResult, ViewerError> {
         validate(&params)?;
+        self.hold(|backend, done| backend.start_show(&params, done))
+            .await
+    }
+
+    pub async fn show_data(&self, params: ShowDataParams) -> Result<ViewerResult, ViewerError> {
+        validate_data(&params)?;
+        self.hold(|backend, done| {
+            let Some(root) = backend.staging_root()? else {
+                return backend.start_show_data(&params, done);
+            };
+            stage_and_show(Arc::clone(backend), root, params, done)
+        })
+        .await
+    }
+
+    async fn hold(
+        &self,
+        start: impl FnOnce(&Arc<dyn Backend>, ShowDone) -> Result<(), ViewerError>,
+    ) -> Result<ViewerResult, ViewerError> {
         let (sender, receiver) = oneshot::channel();
         let generation = {
             let mut gate = self.inner.gate();
@@ -108,7 +127,7 @@ impl MediaViewer {
             spent: false,
         };
         let done: ShowDone = Box::new(move |answer| reply.send(answer));
-        if let Err(error) = self.inner.backend.start_show(&params, done) {
+        if let Err(error) = start(&self.inner.backend, done) {
             drop(release(&self.inner, generation));
             return Err(error);
         }
@@ -129,13 +148,35 @@ impl Default for MediaViewer {
     }
 }
 
-fn validate(params: &ShowParams) -> Result<(), ViewerError> {
+#[cfg(not(target_arch = "wasm32"))]
+use crate::staging::show_data as stage_and_show;
+
+#[cfg(target_arch = "wasm32")]
+fn stage_and_show(
+    _backend: Arc<dyn Backend>,
+    _root: std::path::PathBuf,
+    _params: ShowDataParams,
+    _done: ShowDone,
+) -> Result<(), ViewerError> {
+    Err(ViewerError::new(ErrorKind::NotAvailable))
+}
+
+pub(crate) fn is_absolute(file: &str) -> bool {
+    let path = Path::new(file);
+    if cfg!(target_arch = "wasm32") {
+        path.has_root()
+    } else {
+        path.is_absolute()
+    }
+}
+
+pub(crate) fn check_request(
+    params: &ShowParams,
+    accepts: impl Fn(&str) -> bool,
+) -> Result<(), ViewerError> {
     let count = params.files.len();
     if !(1..=MAX_FILES).contains(&count)
-        || params
-            .files
-            .iter()
-            .any(|file| !Path::new(file).is_absolute())
+        || !params.files.iter().all(|file| accepts(file))
         || params.index >= count
     {
         return Err(ViewerError::new(ErrorKind::InvalidArgument));
@@ -143,6 +184,36 @@ fn validate(params: &ShowParams) -> Result<(), ViewerError> {
     if params.files.iter().any(|file| !is_allowed(Path::new(file))) {
         return Err(ViewerError::new(ErrorKind::UnsupportedType));
     }
+    Ok(())
+}
+
+fn is_plain_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.len() <= 255
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+fn validate_data(params: &ShowDataParams) -> Result<(), ViewerError> {
+    let count = params.files.len();
+    if !(1..=MAX_FILES).contains(&count)
+        || !params.files.iter().all(|file| is_plain_name(&file.name))
+        || params.index >= count
+    {
+        return Err(ViewerError::new(ErrorKind::InvalidArgument));
+    }
+    if params
+        .files
+        .iter()
+        .any(|file| !is_allowed(Path::new(&file.name)))
+    {
+        return Err(ViewerError::new(ErrorKind::UnsupportedType));
+    }
+    Ok(())
+}
+
+fn validate(params: &ShowParams) -> Result<(), ViewerError> {
+    check_request(params, is_absolute)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         for file in &params.files {
