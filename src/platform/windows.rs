@@ -8,9 +8,10 @@ use windows::{
         },
         UI::{
             Shell::{
-                ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_APPID, ASSOCSTR_COMMAND,
-                ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_DROPTARGET, AssocQueryStringW,
-                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+                ASSOC_FILTER_RECOMMENDED, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_APPID,
+                ASSOCSTR_COMMAND, ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_DROPTARGET, AssocQueryStringW,
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHAssocEnumHandlers, SHELLEXECUTEINFOW,
+                ShellExecuteExW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -88,13 +89,41 @@ fn shell_path(path: &str) -> Vec<u16> {
     plain.unwrap_or(&wide).iter().copied().chain([0]).collect()
 }
 
-// why: SEE_MASK_FLAG_NO_UI only hides error dialogs, so for a type with no app the shell can show the "Open with" picker instead of failing.
-fn has_app(extension: &OsStr) -> bool {
-    let association: Vec<u16> = [u16::from(b'.')]
-        .into_iter()
-        .chain(extension.encode_wide())
-        .chain([0])
-        .collect();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    DefaultApp,
+    Picker,
+    NoApp,
+}
+
+impl Launch {
+    fn of(extension: &OsStr) -> Self {
+        let association: Vec<u16> = [u16::from(b'.')]
+            .into_iter()
+            .chain(extension.encode_wide())
+            .chain([0])
+            .collect();
+        let association = PCWSTR(association.as_ptr());
+        if has_default_app(association) {
+            Self::DefaultApp
+        } else if has_recommended_app(association) {
+            Self::Picker
+        } else {
+            Self::NoApp
+        }
+    }
+
+    // why: Microsoft documents "openas" as the verb that shows the picker, and nothing for "open" on a type without a default.
+    fn verb(self) -> Result<PCWSTR, ViewerError> {
+        match self {
+            Self::DefaultApp => Ok(w!("open")),
+            Self::Picker => Ok(w!("openas")),
+            Self::NoApp => Err(shell_error(ERROR_NO_ASSOCIATION.0)),
+        }
+    }
+}
+
+fn has_default_app(association: PCWSTR) -> bool {
     [
         ASSOCSTR_COMMAND,
         ASSOCSTR_DELEGATEEXECUTE,
@@ -109,7 +138,7 @@ fn has_app(extension: &OsStr) -> bool {
             AssocQueryStringW(
                 ASSOCF_INIT_IGNOREUNKNOWN,
                 handler,
-                PCWSTR(association.as_ptr()),
+                association,
                 w!("open"),
                 None,
                 &mut length,
@@ -119,21 +148,31 @@ fn has_app(extension: &OsStr) -> bool {
     })
 }
 
+fn has_recommended_app(association: PCWSTR) -> bool {
+    // SAFETY: the NUL-terminated extension outlives the call.
+    let Ok(handlers) = (unsafe { SHAssocEnumHandlers(association, ASSOC_FILTER_RECOMMENDED) })
+    else {
+        return false;
+    };
+    let mut first = [None];
+    let mut fetched = 0;
+    // SAFETY: the array has room for the one handler asked for, and `fetched` outlives the call.
+    unsafe { handlers.Next(&mut first, Some(&mut fetched)) }.is_ok() && fetched == 1
+}
+
 fn open(path: &str) -> Result<ViewerResult, ViewerError> {
     let _apartment = Apartment::enter();
     let target = Path::new(path);
-    if let Some(extension) = target.extension()
-        && target.is_file()
-        && !has_app(extension)
-    {
-        return Err(shell_error(ERROR_NO_ASSOCIATION.0));
-    }
+    let verb = match target.extension() {
+        Some(extension) if target.is_file() => Launch::of(extension).verb()?,
+        _ => w!("open"),
+    };
     let file = shell_path(path);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // why: the thread ends after this call, so the shell must finish its DDE and COM work before returning.
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpVerb: w!("open"),
+        lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
@@ -171,8 +210,8 @@ mod tests {
     use windows::core::HRESULT;
 
     use super::{
-        Backend as _, ErrorKind, NativeBackend, ShowParams, ViewerError, ViewerResult,
-        ViewerStatus, has_app, shell_error, shell_path, win32_code,
+        Backend as _, ErrorKind, Launch, NativeBackend, ShowParams, ViewerError, ViewerResult,
+        ViewerStatus, shell_error, shell_path, win32_code,
     };
 
     const PATIENCE: Duration = Duration::from_secs(40);
@@ -235,6 +274,16 @@ mod tests {
         std::fs::write(&unhandled, "text").unwrap();
         let refused = start(&unhandled);
 
+        let listed = format!(r"HKCU\Software\Classes\.nshmvlisted{id}");
+        reg(&[
+            "add",
+            &format!(r"{listed}\OpenWithProgids"),
+            "/v",
+            &progid,
+            "/f",
+        ]);
+        let offered = Launch::of(OsStr::new(&format!("nshmvlisted{id}")));
+
         let leftover = format!(r"HKCU\Software\Classes\.nshmvgone{id}");
         reg(&[
             "add",
@@ -248,6 +297,7 @@ mod tests {
         std::fs::write(&orphaned, "text").unwrap();
         let abandoned = start(&orphaned);
 
+        reg(&["delete", &listed, "/f"]);
         reg(&["delete", &leftover, "/f"]);
         reg(&["delete", &extension, "/f"]);
         reg(&["delete", &program, "/f"]);
@@ -263,12 +313,41 @@ mod tests {
         let no_app = Err(ViewerError::new(ErrorKind::NoApp).with_status(1155));
         assert_eq!(refused, no_app);
         assert_eq!(abandoned, no_app);
+        assert_eq!(offered, Launch::Picker);
     }
 
     #[test]
-    fn a_type_windows_registers_itself_has_an_app() {
-        assert!(has_app(OsStr::new("txt")));
-        assert!(!has_app(OsStr::new("nshmv-never-registered")));
+    fn a_type_windows_registers_itself_opens_in_its_default_app() {
+        assert_eq!(Launch::of(OsStr::new("txt")), Launch::DefaultApp);
+        assert_eq!(
+            Launch::of(OsStr::new("nshmv-never-registered")),
+            Launch::NoApp
+        );
+    }
+
+    fn verb_of(launch: Launch) -> Result<String, ViewerError> {
+        // SAFETY: every verb is a NUL-terminated literal.
+        launch
+            .verb()
+            .map(|verb| unsafe { verb.to_string() }.unwrap())
+    }
+
+    #[test]
+    fn a_default_app_is_opened() {
+        assert_eq!(verb_of(Launch::DefaultApp).as_deref(), Ok("open"));
+    }
+
+    #[test]
+    fn apps_without_a_default_get_the_picker() {
+        assert_eq!(verb_of(Launch::Picker).as_deref(), Ok("openas"));
+    }
+
+    #[test]
+    fn a_type_nothing_handles_is_no_app() {
+        assert_eq!(
+            verb_of(Launch::NoApp),
+            Err(ViewerError::new(ErrorKind::NoApp).with_status(1155))
+        );
     }
 
     fn wide(path: &str) -> Vec<u16> {
