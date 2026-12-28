@@ -10,6 +10,7 @@ pub enum ErrorKind {
     InProgress,
     NoWindow,
     NoApp,
+    AccessDenied,
     Failed,
 }
 
@@ -58,6 +59,7 @@ impl ErrorKind {
             ErrorKind::InProgress => "ERR_MEDIA_VIEWER_IN_PROGRESS",
             ErrorKind::NoWindow => "ERR_MEDIA_VIEWER_NO_WINDOW",
             ErrorKind::NoApp => "ERR_MEDIA_VIEWER_NO_APP",
+            ErrorKind::AccessDenied => "ERR_MEDIA_VIEWER_ACCESS_DENIED",
             ErrorKind::Failed => "ERR_MEDIA_VIEWER_FAILED",
         }
     }
@@ -75,6 +77,9 @@ impl ErrorKind {
             ErrorKind::InProgress => "Another show is already running. Wait for it to finish.",
             ErrorKind::NoWindow => "There is no window to show the viewer in right now.",
             ErrorKind::NoApp => "No app on this device can open this file.",
+            ErrorKind::AccessDenied => {
+                "The app may not read this file. Grant it in capabilities.fs.read in nsh.json."
+            }
             ErrorKind::Failed => "The platform's viewer failed.",
         }
     }

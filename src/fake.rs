@@ -1,12 +1,13 @@
 use std::{
     future::ready,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use crate::{
     backend::{Backend, BackendFuture, ShowDone},
     error::ViewerError,
-    options::ShowParams,
+    options::{ShowDataParams, ShowParams},
     viewer::ViewerResult,
 };
 
@@ -21,6 +22,7 @@ struct FakeState {
     waiting: Option<ShowDone>,
     shows: usize,
     last_params: Option<ShowParams>,
+    last_data_params: Option<ShowDataParams>,
 }
 
 impl Default for FakeBackend {
@@ -38,6 +40,7 @@ impl FakeBackend {
                 waiting: None,
                 shows: 0,
                 last_params: None,
+                last_data_params: None,
             })),
         }
     }
@@ -76,6 +79,21 @@ impl FakeBackend {
     pub fn last_params(&self) -> Option<ShowParams> {
         self.lock().last_params.clone()
     }
+
+    pub fn last_data_params(&self) -> Option<ShowDataParams> {
+        self.lock().last_data_params.clone()
+    }
+}
+
+impl FakeState {
+    fn start(&mut self, done: ShowDone) -> Result<(), ViewerError> {
+        if let Some(error) = self.next_start_error.take() {
+            return Err(error);
+        }
+        self.shows += 1;
+        self.waiting = Some(done);
+        Ok(())
+    }
 }
 
 impl Backend for FakeBackend {
@@ -86,11 +104,16 @@ impl Backend for FakeBackend {
     fn start_show(&self, params: &ShowParams, done: ShowDone) -> Result<(), ViewerError> {
         let mut state = self.lock();
         state.last_params = Some(params.clone());
-        if let Some(error) = state.next_start_error.take() {
-            return Err(error);
-        }
-        state.shows += 1;
-        state.waiting = Some(done);
-        Ok(())
+        state.start(done)
+    }
+
+    fn staging_root(&self) -> Result<Option<PathBuf>, ViewerError> {
+        Ok(None)
+    }
+
+    fn start_show_data(&self, params: &ShowDataParams, done: ShowDone) -> Result<(), ViewerError> {
+        let mut state = self.lock();
+        state.last_data_params = Some(params.clone());
+        state.start(done)
     }
 }

@@ -29,7 +29,7 @@ async fn settle(done: impl Fn() -> bool) {
     panic!("the viewer never started");
 }
 
-const ALL_KINDS: [(ErrorKind, &str); 8] = [
+const ALL_KINDS: [(ErrorKind, &str); 9] = [
     (ErrorKind::NotAvailable, "ERR_MEDIA_VIEWER_NOT_AVAILABLE"),
     (
         ErrorKind::InvalidArgument,
@@ -43,6 +43,7 @@ const ALL_KINDS: [(ErrorKind, &str); 8] = [
     (ErrorKind::InProgress, "ERR_MEDIA_VIEWER_IN_PROGRESS"),
     (ErrorKind::NoWindow, "ERR_MEDIA_VIEWER_NO_WINDOW"),
     (ErrorKind::NoApp, "ERR_MEDIA_VIEWER_NO_APP"),
+    (ErrorKind::AccessDenied, "ERR_MEDIA_VIEWER_ACCESS_DENIED"),
     (ErrorKind::Failed, "ERR_MEDIA_VIEWER_FAILED"),
 ];
 

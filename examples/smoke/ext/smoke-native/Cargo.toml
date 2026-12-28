@@ -1,0 +1,27 @@
+[package]
+name = "smoke-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.11.1"
+nsh-media-viewer = { path = "../../../.." }
+tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6.2"
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSOperation", "block2"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["UIApplication", "UIResponder", "UIScene", "UIView", "UIViewController", "UIWindow", "UIWindowScene", "block2", "objc2-core-foundation"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "=0.3.107", features = ["Document", "Element", "Event", "EventTarget", "HtmlElement", "KeyboardEvent", "KeyboardEventInit", "Node", "Window"] }

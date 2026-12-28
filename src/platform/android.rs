@@ -1,370 +1,91 @@
 use std::{
-    ffi::OsStr,
     fs::File,
     future::ready,
     io,
     path::{Path, PathBuf},
-    sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use jni::{
-    Env, JValue, JValueOwned, JavaVM, jni_sig, jni_str,
-    objects::{JObject, JString},
-    refs::Reference as _,
-    signature::MethodSignature,
-    strings::JNIStr,
-    sys::{jint, jobject},
+use nsh::{
+    activity::{self, ActivityError},
+    jni::{
+        JNIEnv,
+        objects::{GlobalRef, JObject, JString, JValue},
+        sys::jobject,
+    },
 };
 
 use crate::{
     backend::{Backend, BackendFuture, ShowDone},
     error::{ErrorKind, ViewerError},
+    mime::{extension_of, static_mime},
     options::ShowParams,
+    staging::{fresh_dir, io_error},
     viewer::{ViewerResult, ViewerStatus},
 };
 
 pub(crate) struct NativeBackend;
 
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
-const FLAG_GRANT_READ_URI_PERMISSION: jint = 1;
-const STAGE_DIR: &str = "nsh-media-viewer";
+const FLAG_GRANT_READ_URI_PERMISSION: i32 = 1;
 const FALLBACK_MIME: &str = "application/octet-stream";
-const STAGE_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+// why: a viewer that opens in a task of its own answers the start at once, while it stays on screen.
+const SEPARATE_TASK: Duration = Duration::from_secs(1);
 
-static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+fn failed<E>(_: E) -> ViewerError {
+    ViewerError::new(ErrorKind::Failed)
+}
 
-impl From<jni::errors::Error> for ViewerError {
-    fn from(_: jni::errors::Error) -> Self {
-        ViewerError::new(ErrorKind::Failed)
+fn java_error(error: nsh::jni::errors::Error) -> ViewerError {
+    match error {
+        nsh::jni::errors::Error::NullPtr(_) => ViewerError::new(ErrorKind::NoWindow),
+        _ => ViewerError::new(ErrorKind::Failed),
     }
 }
 
-#[derive(Clone, Copy)]
-struct Ptrs {
-    vm: *mut jni::sys::JavaVM,
-    context: jobject,
-}
-
-// SAFETY: the VM lives as long as the process, and ndk-context holds the context reference for it.
-unsafe impl Send for Ptrs {}
-// SAFETY: the pointers are only read, and the VM is safe to share between threads.
-unsafe impl Sync for Ptrs {}
-
-static ANDROID: OnceLock<Option<Ptrs>> = OnceLock::new();
-
-fn pointers() -> Option<Ptrs> {
-    *ANDROID.get_or_init(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let probe = std::panic::catch_unwind(ndk_context::android_context);
-        std::panic::set_hook(previous);
-        probe.ok().map(|context| Ptrs {
-            vm: context.vm().cast(),
-            context: context.context().cast(),
-        })
+fn activity_error(error: &ActivityError) -> ViewerError {
+    ViewerError::new(match error {
+        ActivityError::NotFound => ErrorKind::NoApp,
+        ActivityError::NotStarted | ActivityError::NoActivity(_) => ErrorKind::NoWindow,
+        _ => ErrorKind::Failed,
     })
 }
 
-fn run_attached<R>(
-    ptrs: Ptrs,
-    work: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> Result<R, ViewerError>,
-) -> Result<R, ViewerError> {
-    // SAFETY: the VM pointer came from ndk-context, which keeps the VM alive for the whole process.
-    let vm = unsafe { JavaVM::from_raw(ptrs.vm) };
-    vm.attach_current_thread(|env| {
-        // SAFETY: ndk-context holds this global context reference for the process, so it outlives the call.
-        let context = unsafe { JObject::from_raw(env, ptrs.context) };
-        work(env, &context)
+fn outcome(
+    answer: Result<(), ActivityError>,
+    waited: Duration,
+) -> Result<ViewerResult, ViewerError> {
+    let status = match answer {
+        Ok(()) if waited >= SEPARATE_TASK => ViewerStatus::Closed,
+        Ok(()) => ViewerStatus::Opened,
+        Err(ActivityError::NoActivity(_)) if waited >= SEPARATE_TASK => ViewerStatus::Opened,
+        Err(error) => return Err(activity_error(&error)),
+    };
+    Ok(ViewerResult { status })
+}
+
+fn application() -> Result<jobject, ViewerError> {
+    std::panic::catch_unwind(ndk_context::android_context)
+        .map(|context| context.context().cast())
+        .map_err(|_| ViewerError::new(ErrorKind::NoWindow))
+}
+
+fn cache_dir() -> Result<PathBuf, ViewerError> {
+    let context = application()?;
+    nsh::with_env(|env| {
+        // SAFETY: ndk-context holds this global reference to the application for the whole process.
+        let context = unsafe { JObject::from_raw(context) };
+        let dir = env
+            .call_method(&context, "getCacheDir", "()Ljava/io/File;", &[])?
+            .l()?;
+        let path: JString = env
+            .call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+            .l()?
+            .into();
+        Ok(PathBuf::from(String::from(env.get_string(&path)?)))
     })
-}
-
-fn call<'local>(
-    env: &mut Env<'local>,
-    obj: &JObject<'_>,
-    name: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Result<JValueOwned<'local>, ViewerError> {
-    match env.call_method(obj, name, sig, args) {
-        Ok(value) => Ok(value),
-        Err(_) => {
-            env.exception_clear();
-            Err(ViewerError::new(ErrorKind::Failed))
-        }
-    }
-}
-
-fn static_call<'local>(
-    env: &mut Env<'local>,
-    class: &JNIStr,
-    name: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Result<JValueOwned<'local>, ViewerError> {
-    match env.call_static_method(class, name, sig, args) {
-        Ok(value) => Ok(value),
-        Err(_) => {
-            env.exception_clear();
-            Err(ViewerError::new(ErrorKind::Failed))
-        }
-    }
-}
-
-fn new_object<'local>(
-    env: &mut Env<'local>,
-    class: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Result<JObject<'local>, ViewerError> {
-    match env.new_object(class, sig, args) {
-        Ok(value) => Ok(value),
-        Err(_) => {
-            env.exception_clear();
-            Err(ViewerError::new(ErrorKind::Failed))
-        }
-    }
-}
-
-fn java_string<'local>(env: &mut Env<'local>, text: &str) -> Result<JObject<'local>, ViewerError> {
-    match env.new_string(text) {
-        Ok(value) => Ok(value.into()),
-        Err(_) => {
-            env.exception_clear();
-            Err(ViewerError::new(ErrorKind::Failed))
-        }
-    }
-}
-
-fn read_string(env: &mut Env<'_>, text: JObject<'_>) -> Result<String, ViewerError> {
-    let text: JString<'_> = env.cast_local::<JString>(text)?;
-    match text.mutf8_chars(env) {
-        Ok(chars) => Ok(String::from(chars)),
-        Err(_) => {
-            env.exception_clear();
-            Err(ViewerError::new(ErrorKind::Failed))
-        }
-    }
-}
-
-fn call_string(
-    env: &mut Env<'_>,
-    obj: &JObject<'_>,
-    name: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Result<String, ViewerError> {
-    let value = call(env, obj, name, sig, args)?.l()?;
-    if value.is_null() {
-        return Err(ViewerError::new(ErrorKind::Failed));
-    }
-    read_string(env, value)
-}
-
-fn soft<'local>(
-    env: &mut Env<'local>,
-    obj: &JObject<'_>,
-    name: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Option<JValueOwned<'local>> {
-    match env.call_method(obj, name, sig, args) {
-        Ok(value) => Some(value),
-        Err(_) => {
-            env.exception_clear();
-            None
-        }
-    }
-}
-
-fn soft_static<'local>(
-    env: &mut Env<'local>,
-    class: &JNIStr,
-    name: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Option<JValueOwned<'local>> {
-    match env.call_static_method(class, name, sig, args) {
-        Ok(value) => Some(value),
-        Err(_) => {
-            env.exception_clear();
-            None
-        }
-    }
-}
-
-fn soft_object<'local>(
-    env: &mut Env<'local>,
-    obj: &JObject<'_>,
-    name: &JNIStr,
-    sig: MethodSignature<'static, 'static>,
-    args: &[JValue],
-) -> Option<JObject<'local>> {
-    let value = soft(env, obj, name, sig, args)?.l().ok()?;
-    (!value.is_null()).then_some(value)
-}
-
-fn read_string_soft(env: &mut Env<'_>, text: JObject<'_>) -> Option<String> {
-    let text: JString<'_> = env.cast_local::<JString>(text).ok()?;
-    match text.mutf8_chars(env) {
-        Ok(chars) => Some(String::from(chars)),
-        Err(_) => {
-            env.exception_clear();
-            None
-        }
-    }
-}
-
-fn java_string_soft<'local>(env: &mut Env<'local>, text: &str) -> Option<JObject<'local>> {
-    match env.new_string(text) {
-        Ok(value) => Some(value.into()),
-        Err(_) => {
-            env.exception_clear();
-            None
-        }
-    }
-}
-
-fn is_activity(env: &mut Env<'_>, context: &JObject<'_>) -> Result<bool, ViewerError> {
-    match env.is_instance_of(context, jni_str!("android/app/Activity")) {
-        Ok(value) => Ok(value),
-        Err(_) => {
-            env.exception_clear();
-            Err(ViewerError::new(ErrorKind::Failed))
-        }
-    }
-}
-
-fn io_error(error: std::io::Error) -> ViewerError {
-    let kind = if error.kind() == std::io::ErrorKind::NotFound {
-        ErrorKind::FileNotFound
-    } else {
-        ErrorKind::Failed
-    };
-    let viewer = ViewerError::new(kind);
-    match error.raw_os_error() {
-        Some(status) => viewer.with_status(i64::from(status)),
-        None => viewer,
-    }
-}
-
-fn extension_of(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase)
-}
-
-fn static_mime(extension: &str) -> Option<&'static str> {
-    Some(match extension {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "heic" => "image/heic",
-        "heif" => "image/heif",
-        "avif" => "image/avif",
-        "bmp" => "image/bmp",
-        "tif" | "tiff" => "image/tiff",
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "mkv" => "video/x-matroska",
-        "avi" => "video/x-msvideo",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "aac" => "audio/aac",
-        "wav" => "audio/wav",
-        "flac" => "audio/flac",
-        "ogg" | "opus" => "audio/ogg",
-        "pdf" => "application/pdf",
-        "txt" => "text/plain",
-        "md" => "text/markdown",
-        "csv" => "text/csv",
-        "rtf" => "application/rtf",
-        "doc" => "application/msword",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xls" => "application/vnd.ms-excel",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "ppt" => "application/vnd.ms-powerpoint",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        _ => return None,
-    })
-}
-
-fn mime_from_map(env: &mut Env<'_>, extension: &str) -> Option<String> {
-    let map = soft_static(
-        env,
-        jni_str!("android/webkit/MimeTypeMap"),
-        jni_str!("getSingleton"),
-        jni_sig!("()Landroid/webkit/MimeTypeMap;"),
-        &[],
-    )?
-    .l()
-    .ok()?;
-    let extension = java_string_soft(env, extension)?;
-    let mime = soft_object(
-        env,
-        &map,
-        jni_str!("getMimeTypeFromExtension"),
-        jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-        &[JValue::Object(&extension)],
-    )?;
-    read_string_soft(env, mime).filter(|mime| !mime.is_empty())
-}
-
-fn mime_for(env: &mut Env<'_>, extension: Option<&str>) -> String {
-    let Some(extension) = extension else {
-        return FALLBACK_MIME.to_owned();
-    };
-    mime_from_map(env, extension)
-        .or_else(|| static_mime(extension).map(str::to_owned))
-        .unwrap_or_else(|| FALLBACK_MIME.to_owned())
-}
-
-fn stage(cache: &Path, source: &Path) -> Result<PathBuf, ViewerError> {
-    let name = source
-        .file_name()
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| ViewerError::new(ErrorKind::FileNotFound))?;
-    let root = cache.join(STAGE_DIR);
-    sweep(&root);
-    let dir = root.join(fresh_name());
-    std::fs::create_dir_all(&dir).map_err(io_error)?;
-    let target = dir.join(name);
-    if let Err(error) = copy_stream(source, &target) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(io_error(error));
-    }
-    Ok(target)
-}
-
-fn fresh_name() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let count = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{nanos:x}-{count:x}")
-}
-
-fn sweep(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let stale = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > STAGE_KEEP);
-        if stale {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+    .map_err(java_error)
 }
 
 fn copy_stream(source: &Path, target: &Path) -> io::Result<()> {
@@ -374,143 +95,81 @@ fn copy_stream(source: &Path, target: &Path) -> io::Result<()> {
     output.sync_all()
 }
 
-fn content_uri<'local>(
-    env: &mut Env<'local>,
-    context: &JObject<'_>,
-    file: &Path,
-) -> Result<JObject<'local>, ViewerError> {
-    let path = java_string(env, &file.to_string_lossy())?;
-    let file = new_object(
-        env,
-        jni_str!("java/io/File"),
-        jni_sig!("(Ljava/lang/String;)V"),
-        &[JValue::Object(&path)],
-    )?;
-    let uri = static_call(
-        env,
-        jni_str!("com/longbridge/nsh/FilesProvider"),
-        jni_str!("uriFor"),
-        jni_sig!("(Landroid/content/Context;Ljava/io/File;)Landroid/net/Uri;"),
-        &[JValue::Object(context), JValue::Object(&file)],
-    )?
-    .l()?;
-    if uri.is_null() {
-        return Err(ViewerError::new(ErrorKind::Failed));
+fn stage(cache: &Path, source: &Path) -> Result<PathBuf, ViewerError> {
+    let name = source
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| ViewerError::new(ErrorKind::FileNotFound))?;
+    let dir = fresh_dir(cache).map_err(io_error)?;
+    let target = dir.join(name);
+    if let Err(error) = copy_stream(source, &target) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(io_error(error));
     }
-    Ok(uri)
+    Ok(target)
 }
 
-fn view_intent<'local>(
-    env: &mut Env<'local>,
-    uri: &JObject<'_>,
-    mime: &str,
-) -> Result<JObject<'local>, ViewerError> {
-    let intent = new_object(
-        env,
-        jni_str!("android/content/Intent"),
-        jni_sig!("()V"),
-        &[],
-    )?;
-    let action = java_string(env, ACTION_VIEW)?;
-    call(
-        env,
-        &intent,
-        jni_str!("setAction"),
-        jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+type Started =
+    std::pin::Pin<Box<dyn Future<Output = Result<activity::ActivityResult, ActivityError>> + Send>>;
+
+fn view(env: &mut JNIEnv, uri: &GlobalRef, mime: &str) -> nsh::jni::errors::Result<Started> {
+    let action = env.new_string(ACTION_VIEW)?;
+    let intent = env.new_object(
+        "android/content/Intent",
+        "(Ljava/lang/String;)V",
         &[JValue::Object(&action)],
     )?;
-    let mime = java_string(env, mime)?;
-    call(
-        env,
+    let mime = env.new_string(mime)?;
+    env.call_method(
         &intent,
-        jni_str!("setDataAndType"),
-        jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;"),
-        &[JValue::Object(uri), JValue::Object(&mime)],
+        "setDataAndType",
+        "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(uri.as_obj()), JValue::Object(&mime)],
     )?;
-    call(
-        env,
+    env.call_method(
         &intent,
-        jni_str!("addFlags"),
-        jni_sig!("(I)Landroid/content/Intent;"),
+        "addFlags",
+        "(I)Landroid/content/Intent;",
         &[JValue::Int(FLAG_GRANT_READ_URI_PERMISSION)],
     )?;
-    Ok(intent)
+    Ok(Box::pin(activity::start_for_result(env, &intent)))
 }
 
-fn start_activity(
-    env: &mut Env<'_>,
-    context: &JObject<'_>,
-    intent: &JObject<'_>,
-) -> Result<(), ViewerError> {
-    let started = env.call_method(
-        context,
-        jni_str!("startActivity"),
-        jni_sig!("(Landroid/content/Intent;)V"),
-        &[JValue::Object(intent)],
-    );
-    if started.is_ok() {
-        return Ok(());
-    }
-    let thrown = env.exception_occurred();
-    env.exception_clear();
-    let missing = match thrown {
-        Some(thrown) => env
-            .is_instance_of(
-                &thrown,
-                jni_str!("android/content/ActivityNotFoundException"),
-            )
-            .unwrap_or_else(|_| {
-                env.exception_clear();
-                false
-            }),
-        None => false,
-    };
-    Err(ViewerError::new(if missing {
-        ErrorKind::NoApp
-    } else {
-        ErrorKind::Failed
-    }))
+fn start(file: &Path) -> Result<Started, ViewerError> {
+    let fallback = extension_of(file)
+        .as_deref()
+        .and_then(static_mime)
+        .unwrap_or(FALLBACK_MIME);
+    nsh::with_env(|env| {
+        let served = match activity::content_uri(env, file) {
+            Ok(Some(served)) => served,
+            Ok(None) => return Ok(Err(ViewerError::new(ErrorKind::Failed))),
+            Err(error) => return Ok(Err(activity_error(&error))),
+        };
+        let mime = if served.mime == FALLBACK_MIME {
+            fallback
+        } else {
+            &served.mime
+        };
+        view(env, &served.uri, mime).map(Ok)
+    })
+    .map_err(java_error)?
 }
 
 fn open(path: &str) -> Result<ViewerResult, ViewerError> {
-    let Some(ptrs) = pointers() else {
-        return Err(ViewerError::new(ErrorKind::NoWindow));
-    };
-    let source = Path::new(path);
-    let extension = extension_of(source);
-    run_attached(ptrs, |env, context| {
-        if !is_activity(env, context)? {
-            return Err(ViewerError::new(ErrorKind::NoWindow));
-        }
-        let cache = call(
-            env,
-            context,
-            jni_str!("getCacheDir"),
-            jni_sig!("()Ljava/io/File;"),
-            &[],
-        )?
-        .l()?;
-        let cache = call_string(
-            env,
-            &cache,
-            jni_str!("getAbsolutePath"),
-            jni_sig!("()Ljava/lang/String;"),
-            &[],
-        )?;
-        let staged = stage(Path::new(&cache), source)?;
-        let mime = mime_for(env, extension.as_deref());
-        let uri = content_uri(env, context, &staged)?;
-        let intent = view_intent(env, &uri, &mime)?;
-        start_activity(env, context, &intent)?;
-        Ok(ViewerResult {
-            status: ViewerStatus::Opened,
-        })
-    })
+    let staged = stage(&cache_dir()?, Path::new(path))?;
+    let began = Instant::now();
+    let answer = pollster::block_on(start(&staged)?);
+    outcome(answer.map(|_| ()), began.elapsed())
 }
 
 impl Backend for NativeBackend {
     fn is_available(&self) -> BackendFuture<'_, Result<bool, ViewerError>> {
-        Box::pin(ready(Ok::<bool, ViewerError>(true)))
+        Box::pin(ready(Ok::<bool, ViewerError>(application().is_ok())))
+    }
+
+    fn staging_root(&self) -> Result<Option<PathBuf>, ViewerError> {
+        cache_dir().map(Some)
     }
 
     fn start_show(&self, params: &ShowParams, done: ShowDone) -> Result<(), ViewerError> {
@@ -521,25 +180,37 @@ impl Backend for NativeBackend {
             .name("nsh-media-viewer-open".to_owned())
             .spawn(move || done(open(&path)))
             .map(|_| ())
-            .map_err(|_| ViewerError::new(ErrorKind::Failed))
+            .map_err(failed)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::time::Duration;
 
-    use super::{extension_of, static_mime};
+    use super::{ActivityError, ErrorKind, SEPARATE_TASK, ViewerStatus, outcome};
+
+    const AT_ONCE: Duration = Duration::from_millis(20);
 
     #[test]
-    fn mime_follows_the_lowercased_extension() {
+    fn a_viewer_that_answers_later_was_closed_by_the_user() {
+        let status = |waited| outcome(Ok(()), waited).unwrap().status;
+        assert_eq!(status(AT_ONCE), ViewerStatus::Opened);
+        assert_eq!(status(SEPARATE_TASK), ViewerStatus::Closed);
+    }
+
+    #[test]
+    fn a_refused_start_has_its_viewer_code() {
+        let kind = |error| outcome(Err(error), AT_ONCE).unwrap_err().kind();
+        assert_eq!(kind(ActivityError::NotFound), ErrorKind::NoApp);
+        assert_eq!(kind(ActivityError::NotStarted), ErrorKind::NoWindow);
         assert_eq!(
-            extension_of(Path::new("/a/Photo.JPG")).as_deref(),
-            Some("jpg")
+            kind(ActivityError::NoActivity(String::new())),
+            ErrorKind::NoWindow
         );
-        assert_eq!(static_mime("jpg"), Some("image/jpeg"));
-        assert_eq!(static_mime("pdf"), Some("application/pdf"));
-        assert_eq!(static_mime("svg"), None);
-        assert_eq!(extension_of(Path::new("/a/README")), None);
+        assert_eq!(
+            kind(ActivityError::Failed(String::new())),
+            ErrorKind::Failed
+        );
     }
 }
