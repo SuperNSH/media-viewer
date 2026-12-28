@@ -113,7 +113,7 @@ impl Launch {
         }
     }
 
-    // why: Microsoft documents "openas" as the verb that shows the picker, and nothing for "open" on a type without a default.
+    // why: on Windows 11 "open" failed with 0x80004021 for a type that lists apps and has no choice; "openas" is the picker.
     fn verb(self) -> Result<PCWSTR, ViewerError> {
         match self {
             Self::DefaultApp => Ok(w!("open")),
@@ -238,6 +238,17 @@ mod tests {
         receive.recv_timeout(PATIENCE).expect("the shell answers")
     }
 
+    fn handled_by(marker: &Path) -> String {
+        let asked = Instant::now();
+        let mut given = String::new();
+        while given.trim().is_empty() && asked.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_millis(100));
+            given = std::fs::read_to_string(marker).unwrap_or_default();
+        }
+        let _ = std::fs::remove_file(marker);
+        given.trim().to_owned()
+    }
+
     #[test]
     fn the_shell_opens_a_file_with_its_handler_and_reports_a_missing_one() {
         let id = std::process::id();
@@ -263,26 +274,43 @@ mod tests {
         let handled = dir.join(format!("notes file.nshmv{id}"));
         std::fs::write(&handled, "text").unwrap();
         let answer = start(&handled);
-        let asked = Instant::now();
-        let mut opened = String::new();
-        while opened.trim().is_empty() && asked.elapsed() < PATIENCE {
-            std::thread::sleep(Duration::from_millis(100));
-            opened = std::fs::read_to_string(&marker).unwrap_or_default();
-        }
+        let given = handled_by(&marker);
 
         let unhandled = dir.join(format!("notes file.nshmvnone{id}"));
         std::fs::write(&unhandled, "text").unwrap();
         let refused = start(&unhandled);
 
-        let listed = format!(r"HKCU\Software\Classes\.nshmvlisted{id}");
+        let second = format!("{progid}Second");
+        let other_program = format!(r"HKCU\Software\Classes\{second}");
         reg(&[
             "add",
-            &format!(r"{listed}\OpenWithProgids"),
-            "/v",
-            &progid,
+            &format!(r"{other_program}\shell\open\command"),
+            "/ve",
+            "/d",
+            &command,
             "/f",
         ]);
-        let offered = Launch::of(OsStr::new(&format!("nshmvlisted{id}")));
+        let list = |key: &str, progid: &str| {
+            reg(&[
+                "add",
+                &format!(r"{key}\OpenWithProgids"),
+                "/v",
+                progid,
+                "/f",
+            ]);
+        };
+
+        let listed = format!(r"HKCU\Software\Classes\.nshmvlisted{id}");
+        list(&listed, &progid);
+        let only_listed = dir.join(format!("notes file.nshmvlisted{id}"));
+        std::fs::write(&only_listed, "text").unwrap();
+        let listed_answer = start(&only_listed);
+        let listed_given = handled_by(&marker);
+
+        let undecided = format!(r"HKCU\Software\Classes\.nshmvtwo{id}");
+        list(&undecided, &progid);
+        list(&undecided, &second);
+        let offered = Launch::of(OsStr::new(&format!("nshmvtwo{id}")));
 
         let leftover = format!(r"HKCU\Software\Classes\.nshmvgone{id}");
         reg(&[
@@ -297,13 +325,14 @@ mod tests {
         std::fs::write(&orphaned, "text").unwrap();
         let abandoned = start(&orphaned);
 
+        reg(&["delete", &undecided, "/f"]);
         reg(&["delete", &listed, "/f"]);
+        reg(&["delete", &other_program, "/f"]);
         reg(&["delete", &leftover, "/f"]);
         reg(&["delete", &extension, "/f"]);
         reg(&["delete", &program, "/f"]);
         let _ = std::fs::remove_dir_all(&dir);
 
-        let given = opened.trim();
         assert_eq!(answer.map(|result| result.status), Ok(ViewerStatus::Opened));
         assert!(!given.contains('/'), "the handler got {given}");
         assert!(
@@ -313,6 +342,14 @@ mod tests {
         let no_app = Err(ViewerError::new(ErrorKind::NoApp).with_status(1155));
         assert_eq!(refused, no_app);
         assert_eq!(abandoned, no_app);
+        assert_eq!(
+            listed_answer.map(|result| result.status),
+            Ok(ViewerStatus::Opened)
+        );
+        assert!(
+            listed_given.ends_with(&format!(r"\notes file.nshmvlisted{id}")),
+            "the only listed app got {listed_given}"
+        );
         assert_eq!(offered, Launch::Picker);
     }
 
