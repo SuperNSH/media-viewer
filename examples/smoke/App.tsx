@@ -7,6 +7,9 @@ const DIR = "${dataDir}/smoke";
 const ONE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41, 220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 120, 22, 165, 129, 21, 49, 12, 45, 9, 0, 90, 85, 90, 1, 132, 57, 22, 8, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
 const TWO = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41, 220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 208, 168, 120, 134, 21, 49, 12, 45, 9, 0, 233, 115, 97, 129, 173, 167, 205, 51, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
 const TEXT = new Uint8Array([104, 101, 108, 108, 111, 10]);
+// why: Windows guards a user's choice for txt and png, so CI can give a handler only to a type such as md.
+const DOCUMENT = platform.os === "windows" ? "md" : "txt";
+const PICTURE = platform.os === "windows" ? "md" : "png";
 const OUTSIDE = platform.os === "windows" ? "C:/Windows/notes.txt" : "/etc/notes.txt";
 const WATCHED = platform.os === "ios" || platform.os === "macos" || platform.os === "web";
 
@@ -18,9 +21,9 @@ async function prepare(): Promise<void> {
   if (platform.os === "macos") await Probe.front();
   if (platform.os !== "web") {
     await mkdir(DIR, { recursive: true });
-    await writeFile(`${DIR}/notes.txt`, TEXT);
-    await writeFile(`${DIR}/one.png`, ONE);
-    await writeFile(`${DIR}/two.png`, TWO);
+    await writeFile(`${DIR}/notes.${DOCUMENT}`, TEXT);
+    await writeFile(`${DIR}/one.${PICTURE}`, ONE);
+    await writeFile(`${DIR}/two.${PICTURE}`, TWO);
     await writeFile(`${DIR}/sheet.xlsx`, TEXT);
     await writeFile(`${DIR}/clip.mkv`, TEXT);
   }
@@ -80,8 +83,8 @@ function data(): Promise<string> {
   return shown(
     viewer.showData({
       files: [
-        { name: "one.png", data: ONE },
-        { name: "two.png", data: TWO },
+        { name: `one.${PICTURE}`, data: ONE },
+        { name: `two.${PICTURE}`, data: TWO },
       ],
       index: 1,
     }),
@@ -91,7 +94,7 @@ function data(): Promise<string> {
 function twice(): Promise<string> {
   const first = data();
   return new MediaViewer()
-    .showData({ files: [{ name: "one.png", data: ONE }] })
+    .showData({ files: [{ name: `one.${PICTURE}`, data: ONE }] })
     .then((answer) => answer.status, codeOf)
     .then(async (second) => `${second} then ${await first}`);
 }
@@ -100,14 +103,14 @@ const SCENARIOS: [string, () => void][] = [
   ["available", () => run("available", () => viewer.isAvailable().then(String))],
   ["missing", () => run("missing", files(["missing.txt"]))],
   ["outside", () => run("outside", () => shown(viewer.show({ files: [OUTSIDE] })))],
-  ["text", () => run("text", files(["notes.txt"]))],
-  ["pictures", () => run("pictures", files(["one.png", "two.png"], 1))],
+  ["text", () => run("text", files([`notes.${DOCUMENT}`]))],
+  ["pictures", () => run("pictures", files([`one.${PICTURE}`, `two.${PICTURE}`], 1))],
   ["unhandled", () => run("unhandled", files(["sheet.xlsx"]))],
   ["video", () => run("video", files(["clip.mkv"]))],
   ["data", () => run("data", data)],
   ["keys", () => run("keys", data, "keys")],
   ["twice", () => run("twice", twice)],
-  ["rust", () => run("rust", () => Probe.rustShow(platform.os === "web" ? "/smoke/notes.txt" : `${DIR}/notes.txt`))],
+  ["rust", () => run("rust", () => Probe.rustShow(platform.os === "web" ? "/smoke/notes.txt" : `${DIR}/notes.${DOCUMENT}`))],
 ];
 
 function App() {
