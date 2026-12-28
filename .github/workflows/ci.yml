@@ -338,6 +338,10 @@ jobs:
         if: matrix.target != 'linux'
         working-directory: examples/smoke
         run: nsh test --target ${{ matrix.target }}
+      - name: Check that the shell ran the smoke handler
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: ./scripts/ci/windows-handlers.ps1 -Check
 
   demo:
     name: demo (${{ matrix.name }})
