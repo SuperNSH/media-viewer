@@ -329,10 +329,7 @@ jobs:
       - name: Give the shell apps for the smoke files
         if: matrix.target == 'windows'
         shell: pwsh
-        run: |
-          reg add HKCU\Software\Classes\NshSmoke\shell\open\command /ve /d "C:\Windows\System32\cmd.exe /c exit" /f
-          reg add HKCU\Software\Classes\.txt /ve /d NshSmoke /f
-          reg add HKCU\Software\Classes\.png /ve /d NshSmoke /f
+        run: ./scripts/ci/windows-handlers.ps1
       - name: Run the smoke app
         if: matrix.target == 'linux'
         working-directory: examples/smoke
