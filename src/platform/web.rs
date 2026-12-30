@@ -28,6 +28,7 @@ const FIT_STYLE: &str = "max-width:100%;max-height:100%";
 const PAGE_STYLE: &str = "width:100%;height:100%;border:0;background:#fff";
 const TEXT_STYLE: &str =
     "align-self:stretch;width:100%;margin:0;padding:16px;overflow:auto;white-space:pre-wrap";
+const LINK_STYLE: &str = "color:inherit";
 
 type Listener = Closure<dyn FnMut(Event)>;
 
@@ -55,6 +56,7 @@ struct Shown {
     document: Document,
     root: HtmlElement,
     title: Element,
+    download: Element,
     body: Element,
     url: Option<String>,
     previous_focus: Option<HtmlElement>,
@@ -69,8 +71,12 @@ thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
 }
 
+fn mime_of(name: &str) -> Option<&'static str> {
+    static_mime(&extension_of(Path::new(name))?)
+}
+
 fn kind_of(name: &str) -> Option<(Kind, &'static str)> {
-    let mime = static_mime(&extension_of(Path::new(name))?)?;
+    let mime = mime_of(name)?;
     let kind = match mime.split_once('/')?.0 {
         "image" => Kind::Image,
         "video" => Kind::Video,
@@ -144,7 +150,13 @@ impl Shown {
         if let Some(url) = self.url.take() {
             Url::revoke_object_url(&url)?;
         }
-        let Some((kind, mime)) = renderable(&self.window, &file.name) else {
+        let mime = mime_of(&file.name).unwrap_or("application/octet-stream");
+        let url = blob_url(&file.data, mime)?;
+        self.download.set_attribute("href", &url)?;
+        self.download.set_attribute("download", &file.name)?;
+        self.download.set_text_content(Some("Download"));
+        self.url = Some(url.clone());
+        let Some((kind, _)) = renderable(&self.window, &file.name) else {
             let message = create(&self.document, "p", "")?;
             message.set_text_content(Some(CANNOT_SHOW));
             self.body.append_child(&message)?;
@@ -173,9 +185,7 @@ impl Shown {
             content.add_event_listener_with_callback("error", failed.as_ref().unchecked_ref())?;
             self.content_failed = Some(failed);
         }
-        let url = blob_url(&file.data, mime)?;
         content.set_attribute("src", &url)?;
-        self.url = Some(url);
         self.body.append_child(&content)?;
         Ok(())
     }
@@ -305,6 +315,8 @@ fn build(page: Page, params: ShowDataParams, done: ShowDone) -> Result<Shown, Js
     let bar = create(&document, "div", BAR_STYLE)?;
     let title = part(&document, "span", "title", "flex:1")?;
     bar.append_child(&title)?;
+    let download = part(&document, "a", "download", LINK_STYLE)?;
+    bar.append_child(&download)?;
     let many = params.files.len() > 1;
     let mut clicks = Vec::new();
     let mut close = None;
@@ -348,6 +360,7 @@ fn build(page: Page, params: ShowDataParams, done: ShowDone) -> Result<Shown, Js
         document,
         root,
         title: title.into(),
+        download: download.into(),
         body: body.into(),
         url: None,
         previous_focus,

@@ -22,6 +22,10 @@ impl Probe {
         viewer::shown().await
     }
 
+    pub async fn download() -> String {
+        viewer::download().await
+    }
+
     pub async fn dismiss(how: String) {
         viewer::dismiss(how).await;
     }

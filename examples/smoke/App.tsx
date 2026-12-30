@@ -48,6 +48,13 @@ async function watch(how: string, settled: () => boolean): Promise<void> {
         await Probe.dismiss("ArrowRight");
         seen.set(`${shown} then ${await Probe.viewer()}`);
         await Probe.dismiss("escape");
+      } else if (how === "link") {
+        seen.set(`${shown} [${await Probe.download()}]`);
+        await Probe.dismiss("close");
+      } else if (how === "step") {
+        await Probe.dismiss("ArrowRight");
+        seen.set(`${shown} then ${await Probe.viewer()} with ${await Probe.download()}`);
+        await Probe.dismiss("escape");
       } else {
         await Probe.dismiss(how);
       }
@@ -91,6 +98,32 @@ function data(): Promise<string> {
   );
 }
 
+function linkData(): Promise<string> {
+  return shown(
+    viewer.showData({
+      files: [
+        { name: `one.${PICTURE}`, data: ONE },
+        { name: "notes.txt", data: TEXT },
+      ],
+    }),
+  );
+}
+
+function mixedData(): Promise<string> {
+  return shown(
+    viewer.showData({
+      files: [
+        { name: `one.${PICTURE}`, data: ONE },
+        { name: "sheet.xlsx", data: TEXT },
+      ],
+    }),
+  );
+}
+
+function unsupportedData(): Promise<string> {
+  return viewer.showData({ files: [{ name: "sheet.xlsx", data: TEXT }] }).then((answer) => answer.status, codeOf);
+}
+
 function twice(): Promise<string> {
   const first = data();
   return new MediaViewer()
@@ -112,6 +145,14 @@ const SCENARIOS: [string, () => void][] = [
   ["twice", () => run("twice", twice)],
   ["rust", () => run("rust", () => Probe.rustShow(platform.os === "web" ? "/smoke/notes.txt" : `${DIR}/notes.${DOCUMENT}`))],
 ];
+
+if (platform.os === "web") {
+  SCENARIOS.push(
+    ["link", () => run("link", linkData, "link")],
+    ["mixed", () => run("mixed", mixedData, "step")],
+    ["unsupported", () => run("unsupported", unsupportedData)],
+  );
+}
 
 function App() {
   void prepare().catch((error: unknown) => status.set(`prepare failed: ${String(error)}`));
