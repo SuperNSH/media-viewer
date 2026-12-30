@@ -5,7 +5,7 @@ summary: Show a Native Shell app's local photos, videos, audio, PDFs and documen
 
 ## What it is
 
-`nsh-media-viewer` hands local files to the platform's own viewer, from Rust or TSX. It decodes nothing itself. It is a supernsh library.
+`nsh-media-viewer` hands local files to the platform's own viewer, from Rust or TSX. On the web there is no system viewer, so `showData` shows bytes in an in-page overlay. It decodes nothing itself. It is a supernsh library.
 
 ## Installation
 
@@ -56,11 +56,15 @@ pub async fn preview(path: String) -> Result<ViewerStatus, ViewerError> {
 | Android | `ACTION_VIEW` | `opened` | The file at `index` |
 | Windows | `ShellExecuteW` | `opened` | The file at `index` |
 | Linux | `xdg-open` | `opened` | The file at `index` |
-| Web and others | none | `ERR_MEDIA_VIEWER_NOT_AVAILABLE` | none |
+| Web (`showData`) | in-page overlay | `closed` | The whole list |
+| Web (`show`) | none | `ERR_MEDIA_VIEWER_NOT_AVAILABLE` | none |
+| Other targets | none | `ERR_MEDIA_VIEWER_NOT_AVAILABLE` | none |
 
-`closed` means the user closed the viewer inside your app. `opened` means the file went to another app, and the call cannot tell when it closes.
+`closed` means the user closed the viewer inside your app. `opened` means the file went to another app, and the call cannot tell when it closes. On the web the overlay offers Previous/Next, arrow keys, Escape and a Download link, and resolves `closed` when it is dismissed.
 
-The platform code is compiled in CI. It has not been run on a device.
+On the web the browser renders the bytes. Common image, audio, video, text and PDF files show; HEIC and TIFF show only in Safari; Office documents and RTF do not render; some video containers are unsupported. PDF also needs the browser's built-in PDF viewer, which Chrome on Android does not have. A first file the browser cannot render fails with `ERR_MEDIA_VIEWER_NO_APP`; a later file in the list shows a cannot-show message with the Download link still in the bar.
+
+The native platform code is compiled in CI and has not been run on a device. The web overlay runs in the web smoke job in CI.
 
 ## Limits
 
@@ -69,7 +73,8 @@ The platform code is compiled in CI. It has not been run on a device.
 - One show at a time across the app.
 - There is no call to close a viewer from code.
 - The allow list limits file types, not locations. Pass only your app's own files.
-- On Android the file is first copied into the app's cache.
+- On Android the file is first copied into the app's cache. On native targets `showData` first writes the bytes to a temporary folder. iOS removes it once the viewer answers; elsewhere a later call removes folders older than 24 hours.
+- On the web only `showData` shows files; `show` with paths returns `ERR_MEDIA_VIEWER_NOT_AVAILABLE`.
 
 ## Next
 

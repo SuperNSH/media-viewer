@@ -41,6 +41,13 @@ test(
       await check("keys", "closed");
       if (text("seen") !== "two.png (2 of 2) img then one.png (1 of 2) img") wrong.push(`keys: saw ${text("seen")}`);
       await check("twice", "ERR_MEDIA_VIEWER_IN_PROGRESS then closed");
+      await check("link", "closed");
+      if (text("seen") !== "one.png (1 of 2) img [blob: one.png]") wrong.push(`link: saw ${text("seen")}`);
+      await check("mixed", "closed");
+      if (text("seen") !== "one.png (1 of 2) img then sheet.xlsx (2 of 2) p with blob: sheet.xlsx") {
+        wrong.push(`mixed: saw ${text("seen")}`);
+      }
+      await check("unsupported", "ERR_MEDIA_VIEWER_NO_APP");
     }
     await check("rust", web ? UNAVAILABLE : shown);
     expect(wrong).toEqual([]);

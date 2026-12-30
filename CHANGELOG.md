@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+Added:
+
+- Web: the `showData` overlay has a Download link for the file on screen.
+
 ## [0.4.0] - 2026-12-28
 
 Changed behaviour:

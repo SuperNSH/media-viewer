@@ -147,6 +147,19 @@ pub async fn shown() -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub async fn download() -> String {
+    let Some(link) = overlay_part("download") else {
+        return String::new();
+    };
+    let name = link.get_attribute("download").unwrap_or_default();
+    let scheme = link
+        .get_attribute("href")
+        .and_then(|href| href.split_once(':').map(|(scheme, _)| scheme.to_owned()))
+        .unwrap_or_default();
+    format!("{scheme}: {name}")
+}
+
+#[cfg(target_arch = "wasm32")]
 pub async fn dismiss(how: String) {
     use wasm_bindgen::JsCast;
 
@@ -167,6 +180,11 @@ pub async fn dismiss(how: String) {
     {
         button.click();
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn download() -> String {
+    String::new()
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "macos", target_arch = "wasm32")))]

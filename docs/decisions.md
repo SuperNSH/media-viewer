@@ -22,6 +22,8 @@ Each entry says what was chosen and why. `docs/goals.md` lists the behaviors and
 
 8. **No crates.io release until a numbered changelog entry exists.** The Changelog Release workflow publishes only for a `## [x.y.z]` heading and exits cleanly while the changelog has only `[Unreleased]`.
 
+9. **The web has its own path.** Browsers cannot hand a local path to the system's viewer or read `file://`, so `show` with paths answers `ERR_MEDIA_VIEWER_NOT_AVAILABLE` on the web. `showData` renders the app's bytes in an in-page overlay with a blob URL for each file, a Download link, and resolves `closed` when the overlay is dismissed. No npm viewer package is used: `nsh add` installs nshm crates into `~/.nsh/nshms` and installs no npm packages, and a TSX nshm there cannot resolve a bare npm import unless the consuming app installs the package itself and aliases it in `nsh.json`. The overlay uses `web-sys`, which the crate already depends on, so `nsh add nsh-media-viewer` needs no other package manager.
+
 ## Open
 
 - Whether a dropped show should also close the platform viewer needs a cancel call on the backend trait. Not added here.

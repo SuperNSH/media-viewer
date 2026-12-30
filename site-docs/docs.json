@@ -3,7 +3,7 @@
   "slug": "media-viewer",
   "name": "nsh-media-viewer",
   "shortName": "Media Viewer",
-  "tagline": "Show local photos, videos, audio, PDFs and documents in the system viewer from Native Shell apps.",
+  "tagline": "Show photos, videos, audio, PDFs and documents from Native Shell apps in the system viewer, and in an in-page overlay on the web.",
   "surface": "Rust + TSX",
   "install": {
     "tsx": "nsh add nsh-media-viewer",
@@ -14,7 +14,8 @@
     "iOS",
     "Android",
     "Windows",
-    "Linux"
+    "Linux",
+    "Web"
   ],
   "features": [
     {
@@ -22,12 +23,16 @@
       "body": "Quick Look on iOS and macOS, ACTION_VIEW on Android, ShellExecuteW on Windows, xdg-open on Linux."
     },
     {
+      "title": "Web overlay",
+      "body": "On the web, showData renders images, video, audio, PDFs and text in an in-page overlay with Previous/Next, arrow keys, Escape and a Download link. Path-based show returns ERR_MEDIA_VIEWER_NOT_AVAILABLE."
+    },
+    {
       "title": "Extension allow list",
       "body": "Only listed photo, video, audio and document types are opened. Executables, HTML and SVG are refused."
     },
     {
       "title": "Lists on Apple",
-      "body": "iOS and macOS show the whole list you pass. Other platforms open the file at index."
+      "body": "iOS and macOS show the whole list you pass, and the web overlay steps through it. Android, Windows and Linux open the file at index."
     },
     {
       "title": "Honest results",
